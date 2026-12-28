@@ -1,0 +1,30 @@
+name: history
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: bot
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 history.py
+        env:
+          HIST_PAGE_ID: ${{ secrets.HIST_PAGE_ID }}
+          HIST_TOKEN: ${{ secrets.HIST_TOKEN }}
+      - name: save published list
+        run: |
+          if [ -f seen_history.json ]; then
+            git config user.name bot
+            git config user.email bot@users.noreply.github.com
+            git add seen_history.json
+            git diff --cached --quiet || (git commit -m "update history list" && git pull --rebase && git push)
+          fi
