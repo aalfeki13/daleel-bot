@@ -1,0 +1,30 @@
+name: reply
+
+on:
+  schedule:
+    - cron: "4,19,34,49 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: bot
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 reply.py
+        env:
+          REPLY_TOKEN: ${{ secrets.REPLY_TOKEN }}
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+      - name: save replied list
+        run: |
+          if [ -f seen_replies.json ]; then
+            git config user.name bot
+            git config user.email bot@users.noreply.github.com
+            git add seen_replies.json
+            git diff --cached --quiet || (git commit -m "update replies" && git pull --rebase && git push)
+          fi
