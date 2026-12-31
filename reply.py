@@ -14,6 +14,7 @@ GRAPH = "https://graph.facebook.com/v27.0"
 MODELS = ("gemini-flash-lite-latest", "gemini-flash-latest")
 STATE_FILE = "seen_replies.json"
 MAX_PER_RUN = 5
+MAX_PER_THREAD = 4  # أقصى ردود للصفحة في نفس الخيط
 MAX_AGE = 24 * 3600  # مانردش على كومنتات أقدم من يوم
 
 COMMON = (
@@ -69,10 +70,11 @@ def graph(path, token, post=False, **params):
     return request(f"{GRAPH}/{path}?{query}")
 
 
-def ask_ai(page_rules, post, comment):
+def ask_ai(page_rules, post, comment, talk=""):
     body = json.dumps({
         "systemInstruction": {"parts": [{"text": COMMON + "\n" + page_rules}]},
         "contents": [{"parts": [{"text": f"<البوست>\n{post[:3000]}\n</البوست>\n"
+                                         f"<الكلام اللي قبله>\n{talk[-2000:]}\n</الكلام اللي قبله>\n"
                                          f"<الكومنت>\n{comment[:1000]}\n</الكومنت>"}]}],
     }).encode()
     error = None
@@ -122,44 +124,50 @@ def main():
             posts = graph(
                 f"{page_id}/posts", token, limit=30,
                 fields="message,comments.order(reverse_chronological).limit(25)"
-                       "{id,message,from,created_time,comments.limit(25){from}}",
+                       "{id,message,from,created_time,comments.order(reverse_chronological).limit(25){id,message,from,created_time}}",
             )["data"]
         except ApiError as err:
             print(name, ": تعذر قراءة الكومنتات", err)
             continue
         found = sum(len(p.get("comments", {}).get("data", [])) for p in posts)
-        replied = old = mine = done_before = 0
+        replied = old = done_before = 0
         newest = None
         for post in posts:
             for c in post.get("comments", {}).get("data", []):
                 if done >= MAX_PER_RUN:
                     break
-                replies = c.get("comments", {}).get("data", [])
-                hours = age(c["created_time"]) / 3600
+                replies = sorted(c.get("comments", {}).get("data", []),
+                                 key=lambda r: r["created_time"])
+                thread = [c] + replies
+                last = thread[-1]  # آخر كلام في الخيط هو اللي نرد عليه
+                by_page = [m.get("from", {}).get("id") == page_id for m in thread]
+                hours = age(last["created_time"]) / 3600
                 newest = hours if newest is None else min(newest, hours)
-                if c.get("from", {}).get("id") == page_id:
-                    mine += 1
-                elif c["id"] in seen or any(r.get("from", {}).get("id") == page_id for r in replies):
+                if by_page[-1]:
                     done_before += 1
-                elif hours * 3600 > MAX_AGE:
-                    old += 1
-                if (c["id"] in seen or not c.get("message")
-                        or c.get("from", {}).get("id") == page_id
-                        or any(r.get("from", {}).get("id") == page_id for r in replies)
-                        or hours * 3600 > MAX_AGE):
                     continue
+                if last["id"] in seen:
+                    done_before += 1
+                    continue
+                if hours * 3600 > MAX_AGE:
+                    old += 1
+                    continue
+                if not last.get("message") or sum(by_page) >= MAX_PER_THREAD:
+                    continue
+                talk = "\n".join(("الصفحة: " if mine_ else "الجمهور: ") + m.get("message", "")[:300]
+                                  for m, mine_ in zip(thread[:-1], by_page))
                 try:
-                    answer = ask_ai(rules, post.get("message", ""), c["message"])
+                    answer = ask_ai(rules, post.get("message", ""), last["message"], talk)
                     if answer and not answer.upper().startswith("SKIP"):
                         graph(f"{c['id']}/comments", token, post=True, message=safe(answer))
                         replied += 1
                         done += 1
-                    seen.append(c["id"])
+                    seen.append(last["id"])
                 except ApiError as err:
                     print(name, ": فشل الرد", err)
                 time.sleep(5)
         print(name, ": بوستات", len(posts), "| كومنتات", found, "| ردود", replied,
-              "| قديمة", old, "| من الصفحة", mine, "| اترد عليها", done_before,
+              "| قديمة", old, "| اترد عليها", done_before,
               "| أحدث كومنت من (ساعات)", "-" if newest is None else round(newest, 1))
 
     with open(STATE_FILE, "w") as f:
