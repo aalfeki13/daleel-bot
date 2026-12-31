@@ -14,8 +14,9 @@ GRAPH = "https://graph.facebook.com/v27.0"
 MODELS = ("gemini-flash-lite-latest", "gemini-flash-latest")
 STATE_FILE = "seen_replies.json"
 MAX_PER_RUN = 5
+MAX_AI_CALLS = 8  # علشان مانعديش حد Gemini المجاني
+MAX_LIST_PAGES = 40
 MAX_PER_THREAD = 4  # أقصى ردود للصفحة في نفس الخيط
-MAX_AGE = 24 * 3600  # مانردش على كومنتات أقدم من يوم
 
 COMMON = (
     "إنت بترد على كومنتات صفحة فيسبوك باسم الصفحة. رد بالعامية المصرية المهذبة "
@@ -103,6 +104,38 @@ def age(stamp):
     return (datetime.now(timezone.utc) - when).total_seconds()
 
 
+def pages_of(first):
+    """يلف على كل صفحات النتيجة."""
+    chunk = first
+    for _ in range(MAX_LIST_PAGES):
+        yield from chunk.get("data", [])
+        url = chunk.get("paging", {}).get("next")
+        if not url:
+            return
+        chunk = request(url)
+
+
+def waiting(page_id, token, seen):
+    """كل الخيوط اللي مستنية رد، قديمة وجديدة."""
+    first = graph(
+        f"{page_id}/posts", token, limit=25,
+        fields="message,comments.order(reverse_chronological).limit(50)"
+               "{id,message,from,created_time,comments.order(reverse_chronological)"
+               ".limit(25){id,message,from,created_time}}")
+    for post in pages_of(first):
+        for c in pages_of(post.get("comments", {})):
+            thread = [c] + sorted(c.get("comments", {}).get("data", []),
+                                  key=lambda r: r["created_time"])
+            last = thread[-1]  # آخر كلام في الخيط هو اللي نرد عليه
+            by_page = [m.get("from", {}).get("id") == page_id for m in thread]
+            if (by_page[-1] or last["id"] in seen or not last.get("message")
+                    or sum(by_page) >= MAX_PER_THREAD):
+                continue
+            talk = "\n".join(("الصفحة: " if mine else "الجمهور: ") + m.get("message", "")[:300]
+                             for m, mine in zip(thread[:-1], by_page))
+            yield post.get("message", ""), c["id"], last, talk
+
+
 def main():
     if not TOKEN or not KEY:
         raise SystemExit("REPLY_TOKEN أو GEMINI_KEY ناقص")
@@ -113,65 +146,49 @@ def main():
         seen = []
     accounts = graph("me/accounts", TOKEN, fields="id,access_token", limit=50)["data"]
     tokens = {a["id"]: a["access_token"] for a in accounts}
-    done = 0
 
-    for page_id, (name, rules) in PAGES.items():
-        token = tokens.get(page_id)
-        if not token:
+    queue = []
+    for page_id, (name, _) in PAGES.items():
+        if page_id not in tokens:
             print(name, ": مفيش صلاحية للصفحة دي")
             continue
         try:
-            posts = graph(
-                f"{page_id}/posts", token, limit=30,
-                fields="message,comments.order(reverse_chronological).limit(25)"
-                       "{id,message,from,created_time,comments.order(reverse_chronological).limit(25){id,message,from,created_time}}",
-            )["data"]
+            found = list(waiting(page_id, tokens[page_id], set(seen)))
         except ApiError as err:
             print(name, ": تعذر قراءة الكومنتات", err)
             continue
-        found = sum(len(p.get("comments", {}).get("data", [])) for p in posts)
-        replied = old = done_before = 0
-        newest = None
-        for post in posts:
-            for c in post.get("comments", {}).get("data", []):
-                if done >= MAX_PER_RUN:
-                    break
-                replies = sorted(c.get("comments", {}).get("data", []),
-                                 key=lambda r: r["created_time"])
-                thread = [c] + replies
-                last = thread[-1]  # آخر كلام في الخيط هو اللي نرد عليه
-                by_page = [m.get("from", {}).get("id") == page_id for m in thread]
-                hours = age(last["created_time"]) / 3600
-                newest = hours if newest is None else min(newest, hours)
-                if by_page[-1]:
-                    done_before += 1
-                    continue
-                if last["id"] in seen:
-                    done_before += 1
-                    continue
-                if hours * 3600 > MAX_AGE:
-                    old += 1
-                    continue
-                if not last.get("message") or sum(by_page) >= MAX_PER_THREAD:
-                    continue
-                talk = "\n".join(("الصفحة: " if mine_ else "الجمهور: ") + m.get("message", "")[:300]
-                                  for m, mine_ in zip(thread[:-1], by_page))
-                try:
-                    answer = ask_ai(rules, post.get("message", ""), last["message"], talk)
-                    if answer and not answer.upper().startswith("SKIP"):
-                        graph(f"{c['id']}/comments", token, post=True, message=safe(answer))
-                        replied += 1
-                        done += 1
-                    seen.append(last["id"])
-                except ApiError as err:
-                    print(name, ": فشل الرد", err)
-                time.sleep(5)
-        print(name, ": بوستات", len(posts), "| كومنتات", found, "| ردود", replied,
-              "| قديمة", old, "| اترد عليها", done_before,
-              "| أحدث كومنت من (ساعات)", "-" if newest is None else round(newest, 1))
+        print(name, ": مستنيين رد", len(found))
+        queue += [(page_id, *item) for item in found]
+
+    # الأحدث الأول، وبعده القديم
+    queue.sort(key=lambda item: item[3]["created_time"], reverse=True)
+    done = calls = 0
+    for page_id, post, top_id, last, talk in queue:
+        if done >= MAX_PER_RUN or calls >= MAX_AI_CALLS:
+            break
+        name, rules = PAGES[page_id]
+        days = int(age(last["created_time"]) // 86400)
+        if days:
+            rules += (f" الكومنت ده قديم من {days} يوم؛ لو بيسأل عن إعلان أو ميعاد "
+                      "قوله يتأكد إنه لسه متاح.")
+        calls += 1
+        try:
+            answer = ask_ai(rules, post, last["message"], talk)
+        except ApiError as err:
+            print(name, ": فشل الذكاء الاصطناعي", err)
+            break
+        seen.append(last["id"])  # حتى لو الرد فشل، ما نفضلش نعيده
+        if answer and not answer.upper().startswith("SKIP"):
+            try:
+                graph(f"{top_id}/comments", tokens[page_id], post=True, message=safe(answer))
+                done += 1
+            except ApiError as err:
+                print(name, ": فشل الرد", err)
+        time.sleep(20)
+    print("إجمالي الردود المرة دي:", done)
 
     with open(STATE_FILE, "w") as f:
-        json.dump(seen[-2000:], f)
+        json.dump(seen[-20000:], f)
 
 
 if __name__ == "__main__":
