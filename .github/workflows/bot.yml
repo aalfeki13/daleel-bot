@@ -23,6 +23,8 @@ jobs:
           ADMIN_ID: ${{ secrets.ADMIN_ID }}
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_TOKEN: ${{ secrets.FB_TOKEN }}
+          HAYAT_PAGE_ID: ${{ secrets.HAYAT_PAGE_ID }}
+          HAYAT_TOKEN: ${{ secrets.HAYAT_TOKEN }}
       - name: save published list
         run: |
           if [ -f seen.json ]; then
