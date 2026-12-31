@@ -120,7 +120,7 @@ def main():
             continue
         try:
             posts = graph(
-                f"{page_id}/posts", token, limit=15,
+                f"{page_id}/posts", token, limit=30,
                 fields="message,comments.order(reverse_chronological).limit(25)"
                        "{id,message,from,created_time,comments.limit(25){from}}",
             )["data"]
@@ -128,16 +128,25 @@ def main():
             print(name, ": تعذر قراءة الكومنتات", err)
             continue
         found = sum(len(p.get("comments", {}).get("data", [])) for p in posts)
-        replied = 0
+        replied = old = mine = done_before = 0
+        newest = None
         for post in posts:
             for c in post.get("comments", {}).get("data", []):
                 if done >= MAX_PER_RUN:
                     break
                 replies = c.get("comments", {}).get("data", [])
+                hours = age(c["created_time"]) / 3600
+                newest = hours if newest is None else min(newest, hours)
+                if c.get("from", {}).get("id") == page_id:
+                    mine += 1
+                elif c["id"] in seen or any(r.get("from", {}).get("id") == page_id for r in replies):
+                    done_before += 1
+                elif hours * 3600 > MAX_AGE:
+                    old += 1
                 if (c["id"] in seen or not c.get("message")
                         or c.get("from", {}).get("id") == page_id
                         or any(r.get("from", {}).get("id") == page_id for r in replies)
-                        or age(c["created_time"]) > MAX_AGE):
+                        or hours * 3600 > MAX_AGE):
                     continue
                 try:
                     answer = ask_ai(rules, post.get("message", ""), c["message"])
@@ -149,7 +158,9 @@ def main():
                 except ApiError as err:
                     print(name, ": فشل الرد", err)
                 time.sleep(5)
-        print(name, ": كومنتات ظاهرة", found, "- ردود", replied)
+        print(name, ": بوستات", len(posts), "| كومنتات", found, "| ردود", replied,
+              "| قديمة", old, "| من الصفحة", mine, "| اترد عليها", done_before,
+              "| أحدث كومنت من (ساعات)", "-" if newest is None else round(newest, 1))
 
     with open(STATE_FILE, "w") as f:
         json.dump(seen[-2000:], f)
