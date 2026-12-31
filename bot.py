@@ -1,6 +1,7 @@
 """بوت دليلك للوظائف: ابعت له الإعلان على تليجرام، ينشره على القناة وصفحة الفيسبوك."""
 import json
 import os
+import re
 import xml.etree.ElementTree as ET
 import urllib.error
 import urllib.parse
@@ -31,12 +32,43 @@ def tg(method, **params):
     return request(f"{TG}/{method}", urllib.parse.urlencode(params).encode())["result"]
 
 
-def fb_text(text):
-    data = urllib.parse.urlencode({"message": text, "access_token": FB_TOKEN}).encode()
-    request(f"{FB}/feed", data)
+HAYAT_CHANNEL = "thelifedream"
+HAYAT_PAGE_ID = os.environ.get("HAYAT_PAGE_ID", "").strip()
+HAYAT_TOKEN = os.environ.get("HAYAT_TOKEN", "").strip()
 
 
-def fb_photo(file_id, caption):
+def fb_text(text, page=FB, token=FB_TOKEN):
+    data = urllib.parse.urlencode({"message": text, "access_token": token}).encode()
+    request(f"{page}/feed", data)
+
+
+def clean(text):
+    """يشيل الروابط واليوزرات وعلامة <br> الغلط."""
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    text = re.sub(r"(https?://|www\.)\S+", "", text)
+    text = re.sub(r"\b(t\.me|telegram\.me|bit\.ly|youtu\.be|wa\.me)/\S+", "", text, flags=re.I)
+    text = re.sub(r"(?<![\w.])@[A-Za-z]\w{3,}", "", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def mirror_hayat(post):
+    """بوست جديد في قناة حياة ينزل على صفحة حياة."""
+    if (post["chat"].get("username") or "").lower() != HAYAT_CHANNEL:
+        return
+    if not HAYAT_PAGE_ID or not HAYAT_TOKEN:
+        return
+    page = f"https://graph.facebook.com/v27.0/{HAYAT_PAGE_ID}"
+    text = clean(post.get("text") or post.get("caption") or "")
+    if post.get("photo"):
+        fb_photo(post["photo"][-1]["file_id"], text, page, HAYAT_TOKEN)
+    elif text:
+        fb_text(text, page, HAYAT_TOKEN)
+    else:
+        return
+    print("اتنقل بوست من حياة")
+
+
+def fb_photo(file_id, caption, page=FB, token=FB_TOKEN):
     path = tg("getFile", file_id=file_id)["file_path"]
     with urllib.request.urlopen(
         f"https://api.telegram.org/file/bot{BOT_TOKEN}/{path}", timeout=60
@@ -45,7 +77,7 @@ def fb_photo(file_id, caption):
 
     boundary = uuid.uuid4().hex
     body = b""
-    for name, value in (("caption", caption), ("access_token", FB_TOKEN)):
+    for name, value in (("caption", caption), ("access_token", token)):
         body += (
             f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
@@ -57,7 +89,7 @@ def fb_photo(file_id, caption):
         "Content-Type: image/jpeg\r\n\r\n"
     ).encode() + image + f"\r\n--{boundary}--\r\n".encode()
 
-    request(f"{FB}/photos", body,
+    request(f"{page}/photos", body,
             {"Content-Type": f"multipart/form-data; boundary={boundary}"})
 
 
@@ -196,6 +228,11 @@ def main():
     for update in tg("getUpdates", timeout=0):
         # نعلّم الرسالة إنها اتقرت قبل النشر، عشان ماتتكررش
         tg("getUpdates", offset=update["update_id"] + 1, limit=1, timeout=0)
+        if "channel_post" in update:
+            try:
+                mirror_hayat(update["channel_post"])
+            except Exception as err:
+                print("فشل نقل بوست حياة:", type(err).__name__)
         if "message" in update:
             try:
                 handle(update["message"])
