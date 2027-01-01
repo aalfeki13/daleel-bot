@@ -1,0 +1,31 @@
+name: islam
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: islam
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 islam.py
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          HAYAT_PAGE_ID: ${{ secrets.HAYAT_PAGE_ID }}
+          HAYAT_TOKEN: ${{ secrets.HAYAT_TOKEN }}
+      - name: save position
+        run: |
+          if [ -f seen_islam.json ]; then
+            git config user.name bot
+            git config user.email bot@users.noreply.github.com
+            git add seen_islam.json
+            git diff --cached --quiet || (git commit -m "update islam list" && git pull --rebase && git push)
+          fi
