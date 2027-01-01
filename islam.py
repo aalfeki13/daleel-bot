@@ -1,30 +1,32 @@
-"""ينشر مقتطفات دينية وأسرية من خلاصات RSS على قناة وصفحة حياة، من غير لينكات."""
+"""ينشر مقتطفات دينية وأسرية من مواقع مصرية على قناة وصفحة حياة، من غير لينكات."""
 import html
 import json
 import os
 import re
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 
 CHANNEL = "@thelifedream"
 STATE = "seen_islam.json"
-ALUKAH = "https://api.alukah.net/RSS/Rss-Feeds.aspx?t="
-AWKAF = "https://awkafonline.gov.eg/friday-sermon"
 BALAD = "https://www.elbalad.news"
+MASRAWY = "https://www.masrawy.com/islameyat/others-islamic_ppl_news/section/63/إسلاميات"
+YOUM7 = "https://www.youm7.com/Tags/Index?id=169973&tag=فتاوى-دار-الإفتاء"
+# صفحة كل مصدر، وشكل لينكات المقالات فيها
+PAGES = {
+    "balad": (BALAD + "/category/14",
+              r'href=["\'](?:https?://(?:www\.)?elbalad\.news)?(/\d{6,9})["\'/]'),
+    "masrawy": (MASRAWY, r'href=["\']((?:https?://(?:www\.)?masrawy\.com)?/[Ii]slameyat/[^"\']*?/details/[^"\'#?]+)'),
+    "youm7": (YOUM7, r'href=["\']((?:https?://(?:www\.)?youm7\.com)?/story/[^"\'#?]+)'),
+}
 # المصادر بالدور: (النوع، اسم المصدر، العنوان اللي فوق البوست)
 SOURCES = [
-    ("social", "شبكة الألوكة", "👨‍👩‍👧 الأسرة والمجتمع"),
     ("balad", "صدى البلد", "🕌 من الأزهر ودار الإفتاء"),
-    ("sharia", "شبكة الألوكة", "📖 علم وشريعة"),
-    ("awkaf", "وزارة الأوقاف المصرية", "🎙️ من المنبر"),
+    ("masrawy", "مصراوي", "🌿 إسلاميات"),
+    ("youm7", "اليوم السابع", "📖 سؤال وجواب"),
 ]
-AZHAR = re.compile(r"الأزهر للفتوى|الإفتاء|أمين الفتوى|شيخ الأزهر|مفتي|هيئة كبار العلماء|دعاء|فضل ")
-NEWS = re.compile(r"محكمة|المتهم|السجن|النيابة|جنايات|يستقبل|يفتتح|وفد|اجتماع|وزير|مسابقة|وظائف")
-# مواضيع حساسة أو خلافية أو مايصحش تتقطع
-BLOCKED = re.compile(
-    r"جنس|عجز|عادة السرية|زنا|اغتصاب|شذوذ|انتحار|الكفار|كريسماس|الميلاد|النصارى|اليهود|"
-    r"الشيعة|الرافضة|الصوفية|البدع|الجهاد|حكم|هل يجوز|حقوق الملكية|PDF|WORD|مسابقة|إصدار")
+AZHAR = re.compile(r"الأزهر|الإفتاء|أمين الفتوى|مفتي|كبار العلماء|دعاء|فضل |خطبة|هل يجوز|ما حكم|"
+                   r"الصلاة|الصيام|الزكاة|الوالدين|الأسرة|الأبناء|الزوج")
+NEWS = re.compile(r"محكمة|المتهم|السجن|النيابة|جنايات|يستقبل|يفتتح|وفد|اجتماع|وزير|مسابقة|وظائف|مباراة")
 ASK = [
     "💬 إيه رأيك؟ اكتبلنا في كومنت.",
     "💬 حصل معاك موقف زي ده؟ شاركنا.",
@@ -56,14 +58,6 @@ def trim(text):
     return body.rsplit(" ", 1)[0] + "…"
 
 
-def read_feed(url):
-    for item in ET.fromstring(fetch(url)).iter("item"):
-        title = clean(item.findtext("title"))
-        body = clean(item.findtext("description"))
-        if len(body) >= 100 and not BLOCKED.search(title + " " + body):
-            yield title, trim(body)
-
-
 def meta(page, name):
     match = (re.search(rf'property=["\']{name}["\'][^>]*content="([^"]*)"', page)
              or re.search(rf'content="([^"]*)"[^>]*property=["\']{name}["\']', page))
@@ -89,20 +83,24 @@ def article(url):
     return title, body
 
 
+def strip_site(text):
+    """يشيل أي جملة فيها اسم الموقع."""
+    names = r"صدى البلد|مصراوي|اليوم السابع"
+    text = re.sub(rf"\s*[-|]\s*(?:{names})\s*$", "", text)
+    lines = []
+    for line in text.split("\n"):
+        kept = [s for s in re.split(r"(?<=[.!؟:])\s+", line) if not re.search(names, s)]
+        lines.append(" ".join(kept))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
 def candidates(kind):
     """مقالات المصدر: (مفتاح، دالة بترجع العنوان والنص)."""
-    if kind in ("social", "sharia"):
-        for title, body in read_feed(ALUKAH + kind.title()):
-            yield title, lambda t=title, b=body: (t, b)
-        return
-    page = fetch(AWKAF if kind == "awkaf" else BALAD + "/category/14").decode("utf-8", "replace")
-    if kind == "awkaf":
-        found = re.findall(r'href="((?:https://awkafonline\.gov\.eg)?/friday-sermon/post/[^"#?]+)"', page)
-        urls = [urllib.parse.urljoin(AWKAF, urllib.parse.quote(u, safe=":/%")) for u in found]
-    else:
-        ids = re.findall(r'href=["\'](?:https?://(?:www\.)?elbalad\.news)?/(\d{6,9})["\'/]', page)
-        urls = [f"{BALAD}/{i}" for i in sorted(set(ids), key=int, reverse=True)]
-    for url in list(dict.fromkeys(urls))[:25]:
+    listing, pattern = PAGES[kind]
+    page = fetch(urllib.parse.quote(listing, safe=":/?=&%")).decode("utf-8", "replace")
+    urls = [urllib.parse.urljoin(listing, urllib.parse.quote(html.unescape(u), safe=":/%"))
+            for u in re.findall(pattern, page)]
+    for url in list(dict.fromkeys(urls))[:30]:
         yield url, lambda u=url: article(u)
 
 
@@ -113,9 +111,7 @@ def pick(kind, seen):
             continue
         title, body = load()
         opened += 1
-        bad = BLOCKED.search(title) if kind == "awkaf" else NEWS.search(title)
-        if kind == "balad":
-            bad = bad or not AZHAR.search(title)
+        bad = NEWS.search(title) or not AZHAR.search(title)
         if title and len(body) >= 100 and not bad:
             return key, title, body
         seen.append(key)
@@ -139,7 +135,7 @@ def main():
     for kind, source, header in SOURCES[start:] + SOURCES[:start]:
         try:
             found = pick(kind, seen)
-        except (OSError, ValueError, ET.ParseError) as err:
+        except (OSError, ValueError) as err:
             print("تعذر قراءة", source, getattr(err, "code", type(err).__name__))
             continue
         if found:
@@ -151,10 +147,16 @@ def main():
 
     key, title, body = found
     ask = ASK[turn % len(ASK)]
+    title, body = strip_site(title), strip_site(body)
+    # العنوان اللي فوق حسب الكلام نفسه
+    if re.search(r"الأزهر|الإفتاء|أمين الفتوى|مفتي", title + body):
+        header = "🕌 من الأزهر ودار الإفتاء"
+    else:
+        header = ["🌿 من هدي الإسلام", "📖 فقه وأحكام", "🤍 ديننا وحياتنا"][turn % 3]
     text = [
-        f"{header}\n\n🔹 {title}\n\n{body}\n\n— {source}\n\n{ask}",
-        f"✨ {title} ✨\n\n{body}\n\n— {source}\n\n{ask}",
-        f"{header}\n━━━━━━━━━━\n{title}\n━━━━━━━━━━\n\n{body}\n\n({source})\n{ask}",
+        f"{header}\n\n🔹 {title}\n\n{body}\n\n{ask}",
+        f"{header}\n\n✨ {title} ✨\n\n{body}\n\n{ask}",
+        f"{header}\n━━━━━━━━━━\n{title}\n━━━━━━━━━━\n\n{body}\n\n{ask}",
     ][turn % 3]
     try:
         fetch(f"https://api.telegram.org/bot{token}/sendMessage",
