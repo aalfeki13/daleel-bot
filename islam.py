@@ -152,7 +152,7 @@ def main():
     key, title, body = found
     ask = ASK[turn % len(ASK)]
     text = [
-        f"{header}\n\n🔹 {title}\n\n{body}\n\n📚 المصدر: {source}\n\n{ask}",
+        f"{header}\n\n🔹 {title}\n\n{body}\n\n— {source}\n\n{ask}",
         f"✨ {title} ✨\n\n{body}\n\n— {source}\n\n{ask}",
         f"{header}\n━━━━━━━━━━\n{title}\n━━━━━━━━━━\n\n{body}\n\n({source})\n{ask}",
     ][turn % 3]
